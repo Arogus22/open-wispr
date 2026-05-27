@@ -10,7 +10,7 @@ public class Transcriber {
         self.language = language
     }
 
-    public func transcribe(audioURL: URL) throws -> String {
+    public func transcribe(audioURL: URL, prompt: String? = nil) throws -> String {
         guard let whisperPath = Transcriber.findWhisperBinary() else {
             throw TranscriberError.whisperNotFound
         }
@@ -30,6 +30,14 @@ public class Transcriber {
         ]
         if spokenPunctuation {
             args += ["--suppress-regex", "[,\\.\\?!;:\\-—]"]
+        }
+        // Whisper prompt biasing (R1 preventive layer). Built fresh by the caller from
+        // the current dictionary; nil/empty means no biasing. Process.arguments takes a
+        // [String] array — each element becomes a separate argv slot via execve with no
+        // shell interpretation, so user-controlled prompt content cannot trigger shell
+        // injection. Maintain this invariant in any future refactor.
+        if let prompt = prompt, !prompt.isEmpty {
+            args += ["--prompt", prompt]
         }
         process.arguments = args
 
