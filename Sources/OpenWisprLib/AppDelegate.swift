@@ -345,6 +345,19 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         let preserve = config.preserveClipboard?.value ?? false
         let pasteDelay = TimeInterval(Config.effectivePasteDelayMs(config.pasteDelayMs)) / 1000.0
 
+        // Dictionary context for this recording (Phase 2.5 / U4). The editor window
+        // intentionally does NOT call onConfigChange after a debounced save (avoids
+        // HotkeyManager re-registration churn during sustained editing), so self.config
+        // would not reflect mid-session edits. Fresh Config.load() here ensures the
+        // very next dictation sees the latest dictionary state. Snapshot by value into
+        // the closure to keep this recording deterministic against further edits.
+        let freshCfg = Config.load()
+        let dictEnabled = freshCfg.dictionaryEnabled?.value ?? true
+        let dictEntries = freshCfg.dictionary ?? []
+        let dictPrompt = (dictEnabled && !dictEntries.isEmpty)
+            ? DictionaryProcessor.buildPrompt(from: dictEntries)
+            : nil
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             let maxRecordings = Config.effectiveMaxRecordings(self.config.maxRecordings)
@@ -354,8 +367,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             do {
-                let raw = try self.transcriber.transcribe(audioURL: audioURL)
-                let text = (self.config.spokenPunctuation?.value ?? false) ? TextPostProcessor.process(raw) : raw
+                let raw = try self.transcriber.transcribe(audioURL: audioURL, prompt: dictPrompt)
+                var text = (self.config.spokenPunctuation?.value ?? false) ? TextPostProcessor.process(raw) : raw
+                if dictEnabled && !dictEntries.isEmpty {
+                    text = DictionaryProcessor.apply(text, entries: dictEntries)
+                }
                 if maxRecordings > 0 {
                     RecordingStore.prune(maxCount: maxRecordings)
                 }
@@ -423,11 +439,30 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
                 if currentFrontmost != target.processIdentifier {
                     print("focus-lock: activation no-op (target pid \(target.processIdentifier), frontmost pid \(currentFrontmost ?? -1))")
                 }
-                self.inserter.insert(text: text, restoreClipboard: preserve)
+                self.safelyInsert(text: text, preserve: preserve)
             }
         } else {
-            inserter.insert(text: text, restoreClipboard: preserve)
+            safelyInsert(text: text, preserve: preserve)
         }
+    }
+
+    /// Insert `text` into whatever app is currently frontmost, unless that app is us
+    /// (which would mean pasting the transcript into the dictionary editor's own text
+    /// fields). Phase 2 filters own-app at snapshot time (recording start); this is the
+    /// paste-target-time twin defense (Phase 2.5 / U4). Uses
+    /// `ProcessInfo.processInfo.processIdentifier` rather than
+    /// `Bundle.main.bundleIdentifier`, which is nil for SwiftPM executables run inside
+    /// brew-installed .app bundles.
+    private func safelyInsert(text: String, preserve: Bool) {
+        let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if frontmostPid == ProcessInfo.processInfo.processIdentifier {
+            // Nothing has been written to the clipboard yet (inserter.insert handles
+            // both clipboard set and Cmd+V synthesis), so there's nothing to restore.
+            // Transcript is preserved in self.lastTranscription for menu-bar recovery.
+            print("focus-lock: paste-target is our own app, aborting paste (transcript in lastTranscription)")
+            return
+        }
+        inserter.insert(text: text, restoreClipboard: preserve)
     }
 
     public func reprocess(audioURL: URL) {
@@ -435,11 +470,28 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusBar.state = .transcribing
 
+        // Snapshot dictionary state for this reprocess (Phase 2.5 / U4). Reprocess has
+        // no existing snapshot pattern — this is greenfield, mirroring handleRecordingStop's
+        // shape. Re-transcribing an old recording must honor the CURRENT dictionary
+        // (not the dictionary at the time the recording was captured) — that's user
+        // expectation: "fix this old transcript with my updated rules."
+        // Note: reprocess writes to the pasteboard directly (no focus-lock paste path),
+        // so the own-app paste-target filter in performFocusLockedPaste does not apply here.
+        let freshCfg = Config.load()
+        let dictEnabled = freshCfg.dictionaryEnabled?.value ?? true
+        let dictEntries = freshCfg.dictionary ?? []
+        let dictPrompt = (dictEnabled && !dictEntries.isEmpty)
+            ? DictionaryProcessor.buildPrompt(from: dictEntries)
+            : nil
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             do {
-                let raw = try self.transcriber.transcribe(audioURL: audioURL)
-                let text = (self.config.spokenPunctuation?.value ?? false) ? TextPostProcessor.process(raw) : raw
+                let raw = try self.transcriber.transcribe(audioURL: audioURL, prompt: dictPrompt)
+                var text = (self.config.spokenPunctuation?.value ?? false) ? TextPostProcessor.process(raw) : raw
+                if dictEnabled && !dictEntries.isEmpty {
+                    text = DictionaryProcessor.apply(text, entries: dictEntries)
+                }
                 DispatchQueue.main.async {
                     if !text.isEmpty {
                         self.lastTranscription = text
