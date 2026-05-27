@@ -21,6 +21,8 @@ public struct Config: Codable {
     public var focusLockEnabled: FlexBool?
     public var pasteDelayMs: Int?
     public var preserveClipboard: FlexBool?
+    public var dictionary: [DictionaryEntry]?
+    public var dictionaryEnabled: FlexBool?
 
     public static let supportedLanguages: [LanguageOption] = [
         LanguageOption(code: "auto", name: "Auto-Detect"),
@@ -162,7 +164,9 @@ public struct Config: Codable {
         endSoundEnabled: FlexBool(true),
         focusLockEnabled: FlexBool(true),
         pasteDelayMs: 500,
-        preserveClipboard: FlexBool(false)
+        preserveClipboard: FlexBool(false),
+        dictionary: nil,
+        dictionaryEnabled: FlexBool(true)
     )
 
     public static var configDir: URL {
@@ -198,11 +202,34 @@ public struct Config: Codable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .prettyPrinted
         let data = try encoder.encode(self)
-        try data.write(to: Config.configFile)
+        // [.atomic] writes to a temp file then renames — protects against crash mid-write
+        // corrupting config.json. Load-bearing for the editor window's debounced save in U5,
+        // and a free improvement for all existing menu-toggle saves (Phase 1+2).
+        try data.write(to: Config.configFile, options: [.atomic])
     }
 }
 
-public struct FlexBool: Codable {
+/// One entry in the user's custom autocorrect dictionary.
+/// Per-entry toggles default to wholeWord=true, caseSensitive=false at consumer sites
+/// (read via `?.value ?? defaultWholeWord` / `?.value ?? defaultCaseSensitive`).
+public struct DictionaryEntry: Codable, Equatable {
+    public var from: String
+    public var to: String
+    public var wholeWord: FlexBool?
+    public var caseSensitive: FlexBool?
+
+    public init(from: String, to: String, wholeWord: FlexBool? = nil, caseSensitive: FlexBool? = nil) {
+        self.from = from
+        self.to = to
+        self.wholeWord = wholeWord
+        self.caseSensitive = caseSensitive
+    }
+
+    public static let defaultWholeWord = true
+    public static let defaultCaseSensitive = false
+}
+
+public struct FlexBool: Codable, Equatable {
     public let value: Bool
 
     public init(_ value: Bool) { self.value = value }
