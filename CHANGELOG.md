@@ -2,6 +2,77 @@
 
 All notable changes to this fork are tracked here.
 
+## 2026-05-27 — Phase 2.5: Custom autocorrect dictionary (two-layer biasing + post-process)
+
+### What changed
+
+Phase 2.5 ships a personal autocorrect dictionary with two reinforcing layers and a dedicated GUI editor. Words that Whisper consistently mistranscribes (`enzip` for `n8n`, mis-cased `evolução exponencial`, etc.) now get fixed both before transcription (biasing) and after (find/replace). Branch: `feat/phase-2.5-custom-dictionary` off `feat/phase-2-focus-lock-hotkey-ui`.
+
+**DictionaryProcessor (U2).** New pure-function module with two static entry points: `apply(text, entries)` for the post-Whisper reactive layer, and `buildPrompt(from:budget:)` for the Whisper `--prompt` preventive layer. Uses Unicode-property lookarounds `(?<![\p{L}\p{M}\p{N}_])` instead of `\b` — `NSRegularExpression`'s `\b` is ASCII-only and would silently break Portuguese matching around accented characters like `ç`, `ã`, `é`. NFC normalization at both input-side and entry-side covers the case where Whisper output or hand-edited config.json uses decomposed Unicode (NFD). `escapedPattern` on `from` defends against user regex metachars; `escapedTemplate` on `to` defends against `$1`/`\b` template metachars. Entries sorted longest-first so multi-word matches beat their substrings (R9). Sequential apply per entry means entry B can match entry A's output — intentional composition, useful for chains like `enzip→n8n` followed by `n8n→N8N`.
+
+**Transcriber `--prompt` parameter (U3).** `transcribe(audioURL:prompt:)` gains optional `prompt: String? = nil` parameter. When non-nil and non-empty, appended as `["--prompt", prompt]` to whisper-cpp's argv. Process.arguments uses array-form argv via execve — user-controlled prompt content cannot trigger shell injection. Default `nil` keeps existing callers source-compatible.
+
+**Pipeline wiring (U4).** `handleRecordingStop` snapshots dictionary state from a fresh `Config.load()` (NOT `self.config`) at recording-stop time, then passes the prompt to `transcribe()` and applies `DictionaryProcessor.apply` after `TextPostProcessor.process`. The fresh `Config.load()` is load-bearing: the editor window intentionally does NOT call `onConfigChange` after debounced saves (avoiding HotkeyManager re-registration churn every 1s during sustained editing), so `self.config.dictionary` would otherwise be stale until app restart. `reprocess(audioURL:)` gets the same shape via greenfield snapshot (reprocess had no existing snapshot pattern). Both call sites are gated on `dictEnabled && !dictEntries.isEmpty` (R6 — empty dictionary is a complete no-op).
+
+**Own-app paste-target filter (U4).** Phase 2's own-app filter at snapshot time (record start) extends to paste-target time inside `performFocusLockedPaste`. Defends against the case where the editor window is frontmost at paste time and the transcript would otherwise land in its own text fields. Uses `ProcessInfo.processInfo.processIdentifier` — not `Bundle.main.bundleIdentifier`, which is nil for SwiftPM brew installs (the same Phase 2 gotcha).
+
+**DictionaryEditorWindow (U5).** New 640×480 NSWindow with standard chrome (titled, closable, resizable, min 480×360). NSTableView with four columns: From, To, WW (Whole Word, default ON), CS (Case Sensitive, default OFF). Add Entry creates a new row with defaults, scrolls into view, and enters edit mode on the From cell immediately — primary "grow the dictionary daily" flow is zero extra clicks per entry. Delete Entry is disabled when no row is selected; after deletion, selection moves to the same index (or last row). Cell commits wire BOTH controlTextDidEndEditing (focus loss / Tab / click away) AND textFieldCommitAction (Return key) — without the former, text typed before clicking Add Entry would silently vanish. Live preview pane (input field + result label) runs `DictionaryProcessor.apply` on every keystroke and after every cell commit; always renders regardless of global toggle so the user can validate entries while globally disabled. Banner at top (yellow tint) appears when `Enable Dictionary` is OFF, with no dismiss button — the affordance to re-enable is the menu. Empty-state label ("No entries yet. Click Add Entry to get started.") overlays the table when entries.isEmpty.
+
+**Debounced save (U5).** 1s after last keystroke, via invalidate-and-reschedule `Timer`. Synchronous flush hooks on `windowWillClose` AND `applicationWillTerminate` so unsaved edits aren't lost when the user closes the window or Cmd+Q's mid-edit. Read-modify-write pattern (`Config.load()` → mutate `.dictionary` → `Config.save()`) is race-free because all Config saves happen on the main thread and Swift's run-loop serializes closures atomically.
+
+**Config schema (U1).** Two new optional fields on `Config`: `dictionary: [DictionaryEntry]?` and `dictionaryEnabled: FlexBool?`. New `DictionaryEntry: Codable, Equatable` struct with `from`, `to`, `wholeWord: FlexBool?` (default true), `caseSensitive: FlexBool?` (default false). All fields optional — existing `~/.config/open-wispr/config.json` decodes without error and both new fields default to nil. `defaultConfig` updated with `dictionary: nil`, `dictionaryEnabled: FlexBool(true)`.
+
+**Atomic Config.save (U1).** `data.write(to: configFile, options: [.atomic])` — writes to a temp file then renames. Defends against debounced-save crash corruption in U5, and is a free robustness improvement for all existing Phase 1+2 toggle saves. Without this, a crash mid-write could corrupt the entire config.json (losing hotkey, language, model settings too — not just dictionary). `FlexBool` gains `Equatable` conformance so `DictionaryEntry` can derive its own.
+
+**Menu integration (U6).** `Enable Dictionary` toggle (default ON) and `Edit Dictionary…` opener join the menu between `Preserve Clipboard` and the Copy Last Dictation separator. Mirror existing Focus Lock / Custom… patterns. Enable Dictionary toggle additionally forwards `setDictionaryEnabled` to the open editor window so its banner updates without requiring reopen. Edit Dictionary opener is single-instance: clicking with the window already open brings it to the front rather than spawning a duplicate.
+
+### Why
+
+Daily dictation has a recurring papercut: certain words come out consistently wrong. Manually fixing every paste was untenable. The two-layer design (preventive biasing + reactive substitution) catches both "Whisper got close, biasing nudges it the rest of the way" and "Whisper produced garbage, post-process fixes it deterministically." JSON-only editing was explicitly rejected by the user — UI ergonomics dominate because the user is non-technical and will grow this dictionary daily.
+
+### Decisions worth noting
+
+- **`\b` is NOT Unicode-aware in NSRegularExpression.** The brainstorm initially suggested verifying `\b` works around accented chars "during implementation" — verification revealed it doesn't (ASCII-only). Plan and impl use `(?<![\p{L}\p{M}\p{N}_])` lookarounds from day one. This is the single most load-bearing correctness choice in Phase 2.5 — Portuguese matching would silently fail otherwise.
+- **Atomic Config.save** affects all callers, not just the editor. Free improvement for Phase 1+2 toggles too. Cheap; one option flag on the existing `Data.write`.
+- **Editor does NOT call `onConfigChange`** after debounced saves. Would otherwise rebuild Transcriber + HotkeyManager every 1s during editing, churning Accessibility APIs. Recording path does fresh `Config.load()` for dictionary fields specifically — the only Config path that needs this exception.
+- **Both `escapedPattern(for:)` AND `escapedTemplate(for:)`.** Brainstorm covered `from`-side escaping; doc-review surfaced `to`-side as equally needed (template metachars `$1`, `\b`). Both apply unconditionally.
+- **NFC normalization at three points** (entry save, apply input, apply per-entry). Whisper-cpp's UTF-8 output normalization is undefined, and hand-edited config.json may use NFD. NFC of NFC is NFC — duplicate work is harmless; missing the safety net would silently break matches.
+- **Snapshot at recording-STOP**, not start. Matches Phase 2 pattern. Means toggling Enable Dictionary mid-recording affects this dictation (deliberate menu click → user knows what they did).
+- **Reprocess applies dictionary.** Both transcribe call sites (live recording + Recent Recordings reprocess) honor current dictionary. Re-transcribing an old recording must reflect updated rules — user expectation.
+- **Own-app paste filter** extended from Phase 2's snapshot-time check to paste-target time inside `performFocusLockedPaste`. Defends against the editor-window-as-frontmost-at-paste case. Uses `ProcessInfo.processInfo.processIdentifier` per Phase 2 learning.
+- **No XCTest coverage for editor window or pipeline integration.** Matches Phase 2 posture — NSWindow lifecycle is awkward to test cleanly. DictionaryProcessor (the only place where a logic bug would silently produce wrong output) IS tested exhaustively, including the Portuguese load-bearing cases.
+- **Live preview always runs regardless of global toggle.** Preview answers "what WOULD happen if enabled" — most useful framing. Lets user validate entries while globally OFF.
+
+### Open questions deferred to follow-up
+
+- Smart Whisper-prompt truncation (priority flag / usage frequency). v1 uses insertion-order — first-added entries win when over the ~1000-char budget.
+- whisper-cpp stderr capture for visibility into prompt-too-long warnings. Currently silent.
+- Search/filter / drag-drop reorder / import-export / per-language / per-app / multi-profile / cloud sync / phonetic matching / regex in `from`. All explicitly out of v1 scope per origin brainstorm.
+
+### Files changed
+
+- `Sources/OpenWisprLib/Config.swift` — DictionaryEntry struct, two new Config fields, atomic save, FlexBool: Equatable
+- `Sources/OpenWisprLib/DictionaryProcessor.swift` — new (matcher + prompt builder)
+- `Sources/OpenWisprLib/Transcriber.swift` — `prompt:` parameter
+- `Sources/OpenWisprLib/AppDelegate.swift` — pipeline wiring + own-app paste filter + safelyInsert helper
+- `Sources/OpenWisprLib/DictionaryEditorWindow.swift` — new (editor UI)
+- `Sources/OpenWisprLib/StatusBarController.swift` — menu items + opener method
+- `Tests/OpenWisprTests/ConfigTests.swift` — back-compat + round-trip tests for new fields
+- `Tests/OpenWisprTests/DictionaryProcessorTests.swift` — new (Unicode boundaries, regex/template safety, longest-first, NFC, buildPrompt budget)
+- `docs/brainstorms/2026-05-26-custom-dictionary-requirements.md` — origin brainstorm (committed earlier)
+- `docs/plans/2026-05-26-001-feat-custom-dictionary-plan.md` — plan with doc-review patches applied
+
+### External changes
+
+None. App still identifies as `com.human37.open-wispr`. Cert (`OpenWispr Local Build`) and TCC grants unchanged — no new system-permission surface (no Accessibility / Input Monitoring / Screen Recording / Microphone changes beyond Phase 2). `./scripts/ship.sh` is the canonical install path.
+
+### Known caveats
+
+- Local `swift test` requires Xcode (XCTest framework). Command Line Tools alone is insufficient. CI (macos-15 runner) runs the full test suite.
+- NSTableView inline-edit behavior in `.accessory` apps is theoretically fragile — if cells refuse first responder, fallback is to subclass NSWindow forcing `canBecomeKey`/`canBecomeMain` true (~15 LOC). Verify in smoke test.
+
+---
+
 ## 2026-04-30 — Phase 2: Focus-lock + hotkey UI shipped, plus self-signed cert for stable TCC grants
 
 ### What changed
