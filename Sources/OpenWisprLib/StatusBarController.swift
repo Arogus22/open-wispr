@@ -17,6 +17,7 @@ class StatusBarController: NSObject {
     private var menuItemTargets: [MenuItemTarget] = []
     private var stateMenuItem: NSMenuItem?
     private var hotkeyCaptureWindow: HotkeyCaptureWindow?
+    private var dictionaryEditorWindow: DictionaryEditorWindow?
 
     var reprocessHandler: ((URL) -> Void)?
     var onConfigChange: ((Config) -> Void)?
@@ -377,6 +378,34 @@ class StatusBarController: NSObject {
         preserveItem.state = (config.preserveClipboard?.value ?? false) ? .on : .off
         menu.addItem(preserveItem)
 
+        // Enable Dictionary toggle (Phase 2.5 / U6). When off, recordings skip both
+        // the Whisper --prompt biasing and the post-process find/replace pass.
+        // If the editor window is open, forward the new state so its banner updates.
+        let dictEnableTarget = MenuItemTarget { [weak self] in
+            var cfg = Config.load()
+            let current = cfg.dictionaryEnabled?.value ?? true
+            let newValue = !current
+            cfg.dictionaryEnabled = FlexBool(newValue)
+            try? cfg.save()
+            self?.onConfigChange?(cfg)
+            self?.dictionaryEditorWindow?.setDictionaryEnabled(newValue)
+        }
+        menuItemTargets.append(dictEnableTarget)
+        let dictEnableItem = NSMenuItem(title: "Enable Dictionary", action: #selector(MenuItemTarget.invoke), keyEquivalent: "")
+        dictEnableItem.target = dictEnableTarget
+        dictEnableItem.state = (config.dictionaryEnabled?.value ?? true) ? .on : .off
+        menu.addItem(dictEnableItem)
+
+        // Edit Dictionary opener (Phase 2.5 / U6). Single-instance — clicking again
+        // while the window is open brings it to the front rather than opening a duplicate.
+        let dictEditTarget = MenuItemTarget { [weak self] in
+            self?.openDictionaryEditor()
+        }
+        menuItemTargets.append(dictEditTarget)
+        let dictEditItem = NSMenuItem(title: "Edit Dictionary…", action: #selector(MenuItemTarget.invoke), keyEquivalent: "")
+        dictEditItem.target = dictEditTarget
+        menu.addItem(dictEditItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let lastText = (NSApplication.shared.delegate as? AppDelegate)?.lastTranscription
@@ -444,6 +473,23 @@ class StatusBarController: NSObject {
             self?.onConfigChange?(cfg)
         }
         hotkeyCaptureWindow = window
+        window.show()
+    }
+
+    /// Opens the dictionary editor window. Phase 2.5 / U6.
+    /// Single-instance: clicking again with the window open brings it to the front
+    /// (via `show()` internally), so the user can't accidentally spawn a second editor.
+    /// onClose nils our ivar so the next open creates a fresh instance.
+    fileprivate func openDictionaryEditor() {
+        if let existing = dictionaryEditorWindow, existing.isOpen {
+            existing.show()  // brings to front
+            return
+        }
+        let window = DictionaryEditorWindow()
+        window.onClose = { [weak self] in
+            self?.dictionaryEditorWindow = nil
+        }
+        dictionaryEditorWindow = window
         window.show()
     }
 
