@@ -43,6 +43,9 @@ The build pipeline depends on a self-signed cert called **`OpenWispr Local Build
 
 ### Relauncher shortcut
 
+In-app: the menu has a **Restart** item (added 2026-12-14) that kills any recording/`whisper-cli` in progress and relaunches via launchd (exit code 75 + `KeepAlive SuccessfulExit=false`). Use it when a forgotten recording makes transcription hang.
+
+
 `/Applications/OpenWispr.command` (custom icon, hidden extension — appears as `OpenWispr` in Finder/Spotlight) is a bash one-liner that runs `brew services restart open-wispr`. Findable via Cmd+Space → "OpenWispr" → Enter. Use case: user did Quit from menu bar and wants to relaunch without Terminal.
 
 ### Installed binary state

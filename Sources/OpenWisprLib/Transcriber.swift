@@ -5,6 +5,18 @@ public class Transcriber {
     private let language: String
     public var spokenPunctuation: Bool = false
 
+    /// whisper-cli children currently running. Tracked so a menu Restart can kill
+    /// them: a child left behind would keep burning CPU on a huge forgotten recording.
+    private static var running: [Process] = []
+    private static let runningLock = NSLock()
+
+    public static func terminateRunning() {
+        runningLock.lock()
+        let procs = running
+        runningLock.unlock()
+        for p in procs where p.isRunning { p.terminate() }
+    }
+
     public init(modelSize: String = "base.en", language: String = "en") {
         self.modelSize = modelSize
         self.language = language
@@ -47,6 +59,14 @@ public class Transcriber {
         process.standardError = stderrPipe
 
         try process.run()
+        Transcriber.runningLock.lock()
+        Transcriber.running.append(process)
+        Transcriber.runningLock.unlock()
+        defer {
+            Transcriber.runningLock.lock()
+            Transcriber.running.removeAll { $0 === process }
+            Transcriber.runningLock.unlock()
+        }
 
         var stderrData = Data()
         let stderrThread = Thread {

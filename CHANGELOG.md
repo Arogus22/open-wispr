@@ -2,6 +2,26 @@
 
 All notable changes to this fork are tracked here.
 
+## 2026-12-14 — Menu "Restart" item (discard stuck recording/transcription)
+
+### Why
+
+A recording started by accident and left on for hours produced a huge audio file. Stopping it kicked off a Whisper transcription that ran for 10+ minutes and made the Mac very slow. The only way out was Quit plus relaunching by hand.
+
+### What changed
+
+- New **Restart** item in the menu bar menu, just above Quit. It throws away whatever is recording or transcribing and relaunches OpenWispr.
+- `Transcriber` now tracks running `whisper-cli` children (`Transcriber.terminateRunning()`), so Restart kills the CPU-heavy transcription instead of leaving it orphaned.
+- Under the brew service (detected via `XPC_SERVICE_NAME=homebrew.mxcl.open-wispr`) Restart exits with code 75; launchd's `KeepAlive: SuccessfulExit=false` relaunches it. Quit still exits 0, so Quit still stays quit. When started by hand, it relaunches itself via a detached shell.
+- An open Dictionary editor is closed first so pending edits are flushed.
+
+Files: `Sources/OpenWisprLib/StatusBarController.swift`, `Sources/OpenWisprLib/Transcriber.swift`.
+
+### Verification
+
+- Shipped with `./scripts/ship.sh`. Clicked Restart from the menu: new PID, launchd shows `runs = 2`, `last exit code = 75`, log shows `Restart requested from menu` then `Ready.`
+- Started a reprocess of a recent recording (large-v3), confirmed `whisper-cli` running, clicked Restart: `whisper-cli` gone, app back up in about 3s.
+
 ## 2026-06-29 — Recovery: brew dependency loss broke transcription (no code change)
 
 ### What broke

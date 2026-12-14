@@ -453,9 +453,37 @@ class StatusBarController: NSObject {
         menu.addItem(openItem)
 
         menu.addItem(NSMenuItem.separator())
+        let restartItem = NSMenuItem(title: "Restart", action: #selector(restartApp), keyEquivalent: "")
+        restartItem.toolTip = "Discards any recording or transcription in progress and relaunches OpenWispr"
+        restartItem.target = self
+        menu.addItem(restartItem)
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 
         statusItem.menu = menu
+    }
+
+    /// Hard restart: drops whatever is recording or transcribing and relaunches.
+    /// Use case: a recording left on by accident for hours makes transcription
+    /// take forever and slows the Mac; Restart throws that work away at once.
+    @objc private func restartApp() {
+        print("Restart requested from menu")
+        dictionaryEditorWindow?.close()  // flushes any pending dictionary edit
+        Transcriber.terminateRunning()
+
+        // Under the brew service, launchd relaunches us on a non-zero exit
+        // (KeepAlive: SuccessfulExit = false) and reaps leftover children.
+        // Quit exits 0, so it still stays quit.
+        if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == "homebrew.mxcl.open-wispr" {
+            exit(75)
+        }
+
+        // Started by hand (e.g. `open-wispr start` in a terminal): relaunch
+        // ourselves through a detached shell, then exit.
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.arguments = ["-c", "sleep 1; exec \"$0\" start >/dev/null 2>&1", CommandLine.arguments[0]]
+        try? relaunch.run()
+        exit(0)
     }
 
     @objc private func reloadConfiguration() {
