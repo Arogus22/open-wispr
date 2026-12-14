@@ -2,6 +2,33 @@
 
 All notable changes to this fork are tracked here.
 
+## 2026-06-29 — Recovery: brew dependency loss broke transcription (no code change)
+
+### What broke
+
+open-wispr stopped working: pressing the F1 hotkey produced no sound and no transcription. Root cause was a double brew breakage from a recent `brew autoremove`/upgrade event, not the fork code:
+
+1. **Untrusted tap.** A Homebrew update introduced mandatory trust for third-party taps. `human37/open-wispr` became untrusted, so `brew services restart open-wispr` refused to load the formula (`Refusing to load formula ... from untrusted tap`). The service couldn't be relaunched.
+2. **`whisper-cpp` removed.** The transcription engine (a declared dependency) was gone: not in Cellar, not on PATH. The daemon still started and registered the hotkey, but every transcription failed with `Error: whisper-cpp not found`, repeated in `/opt/homebrew/var/log/open-wispr.log`. The cached previous version was 1.8.4, confirming a removal rather than corruption.
+
+### Fix
+
+- `brew trust --formula human37/open-wispr/open-wispr` (narrowest form: trusts the formula, not the whole tap).
+- `HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install whisper-cpp` installed 1.9.1 (+ sdl2-compat). Flags chosen so no auto-update or lateral upgrade could touch the patched open-wispr binary.
+- `brew services restart open-wispr`.
+
+### Verification
+
+- Service log clean after restart: `Microphone: granted`, `Accessibility: granted`, `Hotkey: f1`, `Ready.`
+- Patched binary intact: `codesign` still shows `Authority=OpenWispr Local Build`, v0.35.0, Cellar unchanged (May 25).
+- Models intact in `~/.config/open-wispr/models/` (`ggml-large-v3.bin` etc.).
+- Engine smoke-test: ran `whisper-cli` on a real recording from this morning, transcribed (exit 0).
+- User confirmed F1 dictation works again.
+
+### Prevention
+
+`whisper-cpp` had been installed only as a dependency, so `brew autoremove` reaped it as an orphan leaf. Reinstalling it explicitly marks it "installed on request", which protects it from future autoremove. No code or binary changes; purely environment recovery.
+
 ## 2026-05-27 — Phase 2.5: Custom autocorrect dictionary (two-layer biasing + post-process)
 
 ### What changed

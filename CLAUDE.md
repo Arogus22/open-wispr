@@ -54,6 +54,15 @@ The brew bundle at `/opt/homebrew/Cellar/open-wispr/0.35.0/OpenWispr.app/` conta
 
 **A future `brew upgrade open-wispr` or `brew reinstall open-wispr` will overwrite these.** Recovery: re-run `./scripts/ship.sh`.
 
+### Runtime dependencies & recovery (brew)
+
+The app has two brew-level dependencies that, if broken, make it "stop working" with no code change:
+
+- **`whisper-cpp` (transcription engine).** If transcription fails with `Error: whisper-cpp not found` (check `/opt/homebrew/var/log/open-wispr.log`), it was reaped, most likely by `brew autoremove` (it's a declared dependency, but autoremove can still reap it as an orphan leaf). Fix: `brew install whisper-cpp`. Installing it explicitly marks it "installed on request" and exempts it from future autoremove. The app's own models in `~/.config/open-wispr/models/` are unaffected.
+- **Tap trust.** If `brew services restart open-wispr` fails with `Refusing to load formula ... from untrusted tap`, run `brew trust --formula human37/open-wispr/open-wispr`. (A Homebrew update made third-party taps require explicit trust.)
+
+Both happened together on 2026-06-29 (a single `brew autoremove`/upgrade event). Recovery is brew-only: it does NOT require re-running `ship.sh`, and the patched binary and cert were untouched.
+
 ## Next up — feature roadmap
 
 ### Phase 3+ (deferred, not committed)
